@@ -1,0 +1,12 @@
+{
+  "name": "islami-android-native",
+  "version": "2.1.0",
+  "private": true,
+  "description": "Standalone Android Native (Kotlin + Jetpack Compose) project for إِسْلَامِي (com.islami.app) with zero web dependencies.",
+  "scripts": {
+    "build": "python3 -c \"import os; assert os.path.isfile('gradlew') and os.path.isfile('app/build.gradle.kts'); print('Android Native Kotlin project ready: run ./gradlew assembleDebug')\"",
+    "lint": "python3 -c \"import os,sys; bad=[os.path.join(d,f) for d,_,fs in os.walk('app') for f in fs if f.endswith(('.js','.jsx','.ts','.tsx','.html','.css','.java'))]; sys.exit('Unexpected web/java files: '+str(bad) if bad else 0)\""
+  },
+  "dependencies": {},
+  "devDependencies": {}
+}

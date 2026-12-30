@@ -1,0 +1,17 @@
+.gradle/
+build/
+app/build/
+build-artifacts/
+local.properties
+.idea/
+*.iml
+*.apk
+*.aab
+*.ap_
+*.dex
+.DS_Store
+captures/
+*.log
+node_modules/
+bun.lock
+

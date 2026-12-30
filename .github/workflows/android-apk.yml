@@ -1,0 +1,148 @@
+name: Build Standalone Android Native APK (Kotlin + Jetpack Compose)
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-android-native-apk:
+    name: Build & Test Islami Android Native APK (Pure Kotlin)
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Set up Gradle caching
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
+
+      - name: Verify 100% Pure Kotlin Native Project & Complete Offline Assets
+        run: |
+          if find app/src -type f -name '*.java' | grep -q .; then
+            echo "ERROR: Legacy Java source files detected inside app/src!"
+            exit 1
+          fi
+
+          if find . -maxdepth 4 -not -path './.git*' -not -path './node_modules*' \( -name '*.tsx' -o -name '*.jsx' -o -name '*.ts' -o -name '*.js' -o -name '*.mjs' -o -name '*.html' -o -name '*.css' -o -name 'capacitor.config.*' -o -name 'vite.config.*' \) | grep -q .; then
+            echo "ERROR: Legacy Web, React, Vite, JS/TS, HTML/CSS, or Capacitor files detected!"
+            exit 1
+          fi
+
+          if [ -f "package.json" ]; then
+            python3 -c "import json,sys; d=json.load(open('package.json')); sys.exit('ERROR: Non-empty web dependencies in package.json' if d.get('dependencies') or d.get('devDependencies') else 0)"
+          fi
+
+          if grep -rnIE 'import android\.webkit|WebView\(|WebViewClient|androidx\.webkit|Capacitor|getcapacitor' app/src app/build.gradle.kts; then
+            echo "ERROR: Forbidden WebView or Capacitor reference detected!"
+            exit 1
+          fi
+
+          RAW_DIR="app/src/main/res/raw"
+          test -f "$RAW_DIR/adhan_default.mp3"
+          test -f "$RAW_DIR/salawat_default.mp3"
+          MP3_COUNT=$(find "$RAW_DIR" -maxdepth 1 -type f -name '*.mp3' | wc -l)
+          echo "Found $MP3_COUNT MP3 files in $RAW_DIR"
+          test "$MP3_COUNT" -ge 18
+
+          DATA_DIR="app/src/main/assets/data"
+          test -f "$DATA_DIR/quran-uthmani.json"
+          test -f "$DATA_DIR/prophets.json"
+          test -f "$DATA_DIR/adhkar.json"
+          test -f "$DATA_DIR/duas.json"
+          test -f "$DATA_DIR/reminders.json"
+          IMG_COUNT=$(find app/src/main/assets/prophets -maxdepth 1 -type f -name 'prophet_*.jpg' | wc -l)
+          echo "Found $IMG_COUNT faceless prophet artwork files"
+          test "$IMG_COUNT" -ge 6
+
+          test -f "app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml"
+          test -f "app/src/main/kotlin/com/islami/app/MainActivity.kt"
+          test -f "app/src/main/kotlin/com/islami/app/viewmodel/IslamiViewModel.kt"
+          test -f "app/src/main/kotlin/com/islami/app/alarm/IslamiAlarmEngine.kt"
+          test -f "app/src/test/kotlin/com/islami/app/CoreLogicTest.kt"
+          test -f "app/src/test/kotlin/com/islami/app/IslamicCalculatorEngineTest.kt"
+          test -f "app/src/test/kotlin/com/islami/app/MushafAndAlarmPlannerTest.kt"
+          echo "Verified 100% pure Kotlin + Jetpack Compose project and complete offline assets."
+
+      - name: Accept Android SDK licenses
+        run: |
+          SDK_MANAGER="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+          if [ -x "$SDK_MANAGER" ]; then
+            yes | "$SDK_MANAGER" --licenses >/dev/null 2>&1 || true
+          fi
+
+      - name: Run Kotlin unit tests and assemble Debug APK via ./gradlew
+        run: |
+          chmod +x ./gradlew
+          MAX_ATTEMPTS=3
+          ATTEMPT=1
+          SUCCESS=0
+          LOG_FILE="/tmp/gradle-build.log"
+
+          while [ "$ATTEMPT" -le "$MAX_ATTEMPTS" ]; do
+            echo "=== Gradle build attempt $ATTEMPT of $MAX_ATTEMPTS ==="
+            EXTRA_FLAGS=""
+            if [ "$ATTEMPT" -gt 1 ]; then
+              EXTRA_FLAGS="--max-workers=2 --refresh-dependencies"
+            fi
+
+            set +e
+            ./gradlew testDebugUnitTest assembleDebug \
+              --no-daemon \
+              --stacktrace \
+              $EXTRA_FLAGS 2>&1 | tee "$LOG_FILE"
+            EXIT_CODE=${PIPESTATUS[0]}
+            set -e
+
+            if [ "$EXIT_CODE" -eq 0 ]; then
+              SUCCESS=1
+              break
+            fi
+
+            if grep -qiE "429|Too Many Requests|Connection reset|Could not get|Read timed out|SocketTimeoutException|UnknownHostException|Could not download" "$LOG_FILE"; then
+              echo "Detected transient Maven/Gradle download error. Waiting before retry..."
+              sleep $((ATTEMPT * 15))
+              ATTEMPT=$((ATTEMPT + 1))
+            else
+              echo "Build failed with non-transient error; aborting retries."
+              exit "$EXIT_CODE"
+            fi
+          done
+
+          if [ "$SUCCESS" -ne 1 ]; then
+            echo "Android Native APK build failed after $MAX_ATTEMPTS attempts."
+            exit 1
+          fi
+
+      - name: Verify Native APK artifact exists and is valid
+        run: |
+          APK_PATH=$(find app/build/outputs/apk -type f -name "*.apk" | head -n 1)
+          if [ -z "$APK_PATH" ] || [ ! -f "$APK_PATH" ]; then
+            echo "ERROR: Built APK file was not found under app/build/outputs/apk"
+            exit 1
+          fi
+          SIZE=$(stat -c%s "$APK_PATH")
+          echo "Verified Native APK: $APK_PATH ($SIZE bytes)"
+          test "$SIZE" -gt 5242880
+          mkdir -p build-artifacts
+          cp "$APK_PATH" build-artifacts/islami-com.islami.app.apk
+
+      - name: Upload Native APK to GitHub Actions Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: islami-android-native-apk
+          path: build-artifacts/islami-com.islami.app.apk
+          if-no-files-found: error
+          retention-days: 30
